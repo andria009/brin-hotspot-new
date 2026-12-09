@@ -1,0 +1,4 @@
+services:
+  db:
+    ports:
+      - "${HOTSPOT_BRIN_DB_BIND_ADDRESS:?set HOTSPOT_BRIN_DB_BIND_ADDRESS to the Hotspot host's BRIN IP}:${HOTSPOT_DB_HOST_PORT:-5432}:5432"
