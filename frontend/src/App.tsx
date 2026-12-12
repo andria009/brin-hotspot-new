@@ -952,7 +952,6 @@ export default function App() {
             <p className="helper-text">Within a scene, SNPP and NOAA20 footprints with gaps under one pixel width on both axes share a cluster; overlaps merge. Map polygons fill connected gaps, but reported area excludes them. Enlarged low-zoom shapes may appear to overlap.</p>
           ) : null}
           <div className="control-group">
-            <span>Minimum confidence <strong>{minConfidence}</strong></span>
             <div className="segmented confidence-presets" role="group" aria-label="Minimum confidence">
               {CONFIDENCE_BANDS.map(({ label, min }) => (
                 <button key={label} aria-pressed={minConfidence === min}
@@ -963,7 +962,7 @@ export default function App() {
             <details className="confidence-mapping">
               <summary>Numeric threshold and sensor mapping</summary>
               <label className="range-label">
-                Numeric minimum (0–9)
+                <span>Numeric minimum (0–9) <strong aria-hidden="true">{minConfidence}</strong></span>
                 <input min="0" max="9" value={minConfidence}
                   onChange={(event) => setMinConfidence(Number(event.target.value))} type="range" />
               </label>
@@ -995,10 +994,10 @@ export default function App() {
           </div>
           <div className="date-preset-grid">
             {ROLLING_HOURS.map((hours) => (
-              <button key={hours} aria-pressed={rollingHours === hours}
+              <button key={hours} className="date-filter-button" aria-pressed={rollingHours === hours}
                 onClick={() => applyRollingPreset(hours)}>Last {hours} hours</button>
             ))}
-            <button title="Seven calendar dates in WIB, including today"
+            <button className="date-filter-button" title="Seven calendar dates in WIB, including today"
               onClick={() => {
                 const range = recentCalendarDays(7);
                 setCalendarDates(range.from, range.to);
@@ -1007,7 +1006,7 @@ export default function App() {
           {rollingHours !== null && (
             <div className="control-group">
               <span>{formatWibTimestamp(observedFrom, "medium")} – {formatWibTimestamp(observedTo, "medium")}</span>
-              <button className="link-button" onClick={() => setCalendarDates(fromDate, toDate)}>
+              <button className="date-filter-button" onClick={() => setCalendarDates(fromDate, toDate)}>
                 Use full calendar dates
               </button>
             </div>

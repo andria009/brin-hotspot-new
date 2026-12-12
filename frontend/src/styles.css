@@ -421,6 +421,11 @@ button {
   gap: 6px;
 }
 
+.range-label > span {
+  display: flex;
+  justify-content: space-between;
+}
+
 .range-label input {
   accent-color: #b7192b;
   width: 100%;
@@ -450,7 +455,7 @@ button {
   grid-template-columns: 1fr 1fr;
 }
 
-.date-preset-grid button {
+.date-filter-button {
   background: #f8fafc;
   border: 1px solid #d9e1e8;
   border-radius: 8px;
@@ -459,12 +464,12 @@ button {
   min-height: 34px;
 }
 
-.date-preset-grid button:hover {
+.date-filter-button:hover {
   background: #eef3f7;
   color: #142333;
 }
 
-.date-preset-grid button[aria-pressed="true"] {
+.date-filter-button[aria-pressed="true"] {
   background: #e6edf4;
   color: #142333;
   font-weight: 700;
