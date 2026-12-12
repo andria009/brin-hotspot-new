@@ -20,6 +20,7 @@ import type {
   SourceFile
 } from "./types";
 import { accessToken } from "./keycloak";
+import { WIB_TIME_ZONE } from "./observationTime";
 
 // In production Nginx proxies /api/v1 to the API container. Local Vite
 // development can override this with VITE_HOTSPOT_API_BASE.
@@ -127,7 +128,7 @@ export async function getTrend(filters: HotspotFilters): Promise<HotspotTrend> {
   }
   const params = hotspotParams(filters);
   appendLocationFilters(params, filters);
-  params.delete("limit");
+  params.set("day_timezone", WIB_TIME_ZONE);
   return getJson(`/trend?${params.toString()}`, mockTrend);
 }
 
@@ -143,8 +144,8 @@ function hotspotParams(filters: HotspotFilters) {
   });
   params.set("cluster_method", filters.clusterMethod);
   filters.satellites.forEach((satellite) => params.append("satellite", satellite));
-  appendIfPresent(params, "observed_from", toApiDateTime(filters.observedFrom));
-  appendIfPresent(params, "observed_to", toApiDateTime(filters.observedTo, true));
+  appendIfPresent(params, "observed_from", filters.observedFrom);
+  appendIfPresent(params, "observed_to", filters.observedTo);
   return params;
 }
 
@@ -258,18 +259,6 @@ function appendIfPresent(params: URLSearchParams, key: string, value: string) {
   if (trimmed) {
     params.append(key, trimmed);
   }
-}
-
-function toApiDateTime(value: string, endOfDay = false) {
-  if (!value) {
-    return "";
-  }
-  // The UI uses date-only controls, while the API expects datetimes for
-  // inclusive filtering.
-  if (value.length === 10) {
-    return `${value}T${endOfDay ? "23:59:59" : "00:00:00"}`;
-  }
-  return value.length === 16 ? `${value}:00` : value;
 }
 
 function statisticLevel(filters: HotspotFilters) {

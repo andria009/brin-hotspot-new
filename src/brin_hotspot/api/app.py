@@ -24,6 +24,8 @@ from brin_hotspot.api.schemas import (
     SceneRequest,
     SceneResponse,
     SourceFileResponse,
+    TrendTimezone,
+    as_utc,
 )
 from brin_hotspot.auth import Identity, access_management_request, decode_access_token
 from brin_hotspot.config import Settings, get_settings
@@ -324,6 +326,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Query(),
         ] = "latitude_adjusted",
         cluster_method: Annotated[Literal["distance", "adjacent"], Query()] = "distance",
+        day_timezone: TrendTimezone = "UTC",
     ) -> HotspotTrendResponse:
         return repository.trend(
             kind=kind,
@@ -336,6 +339,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             kecamatan=kecamatan,
             cluster_projection=cluster_projection,
             cluster_method=cluster_method,
+            day_timezone=day_timezone,
         )
 
     @app.get("/api/v1/runs", response_model=list[IngestionRunResponse])
@@ -404,9 +408,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user_token, identity = request_identity(request)
         # Any role gets the map preview; GeoCatalog keeps raw files and acquisition to Mage+.
         require_application_role(identity, "explorer")
+        scene_payload = payload.model_dump(mode="json")
+        # GeoCatalog scene keys include the timestamp string. Keep the established
+        # zone-less UTC representation when forwarding newly offset-tagged GeoJSON.
+        scene_payload["observed_at"] = as_utc(payload.observed_at).replace(tzinfo=None).isoformat()
         try:
             result = await asyncio.to_thread(
-                client.request_scene, payload.model_dump(mode="json"), user_token=user_token
+                client.request_scene, scene_payload, user_token=user_token
             )
         except GeoCatalogError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc

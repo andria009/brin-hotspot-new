@@ -21,6 +21,8 @@ from brin_hotspot.api.schemas import (
     SourceStatusSummary,
     StatisticItem,
     TrendItem,
+    TrendTimezone,
+    as_utc,
 )
 from brin_hotspot.config import DatabaseSettings
 from brin_hotspot.ingestion.clustering import ClusteringMethod, ClusteringProjection
@@ -326,6 +328,7 @@ class ReadOnlyHotspotRepository:
         kecamatan: str | None = None,
         cluster_projection: ClusteringProjection = "latitude_adjusted",
         cluster_method: ClusteringMethod = "distance",
+        day_timezone: TrendTimezone = "UTC",
     ) -> HotspotTrendResponse:
         table = "hotspot_pixel" if kind == "pixel" else "hotspot_cluster"
         where, params = _hotspot_filters(
@@ -341,7 +344,7 @@ class ReadOnlyHotspotRepository:
             cluster_method=cluster_method if kind == "cluster" else None,
         )
         query = f"""
-            SELECT observed_at::date AS observed_date,
+            SELECT timezone(%s, observed_at AT TIME ZONE 'UTC')::date AS observed_date,
                    satellite,
                    conf_lvl,
                    count(*)::int AS total
@@ -357,7 +360,7 @@ class ReadOnlyHotspotRepository:
         grouped: dict[str, dict[str, dict[int, int]]] = {}
         with psycopg.connect(self._database.dsn, connect_timeout=5) as connection:
             with connection.cursor() as cursor:
-                cursor.execute(query, params)
+                cursor.execute(query, [day_timezone, *params])
                 for observed_date, satellite, confidence, count in cursor.fetchall():
                     date_key = observed_date.isoformat()
                     grouped.setdefault(date_key, {}).setdefault(satellite, {})[confidence] = count
@@ -654,10 +657,10 @@ def _hotspot_filters(
         params.append(list(satellites))
     if observed_from:
         where.append("observed_at >= %s")
-        params.append(observed_from)
+        params.append(as_utc(observed_from).replace(tzinfo=None))
     if observed_to:
         where.append("observed_at <= %s")
-        params.append(observed_to)
+        params.append(as_utc(observed_to).replace(tzinfo=None))
     if min_confidence is not None:
         where.append("conf_lvl >= %s")
         params.append(min_confidence)
@@ -720,7 +723,7 @@ def _hotspot_feature(*, kind: HotspotKind, id_column: str, row) -> dict[str, Any
             "kecamatan": kecamatan,
             "radius_meters": radius,
             "source_station": source_station,
-            "observed_at": observed_at.isoformat() if observed_at else None,
+            "observed_at": as_utc(observed_at).isoformat() if observed_at else None,
             "source_file": source_file,
             "scene_id": scene_id,
             "center_longitude": longitude,

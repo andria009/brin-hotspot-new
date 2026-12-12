@@ -1,9 +1,20 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+
+def as_utc(value: datetime) -> datetime:
+    """Interpret stored and legacy zone-less observation times as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+ObservationTime = Annotated[datetime, AfterValidator(as_utc)]
+TrendTimezone = Literal["UTC", "Asia/Jakarta"]
 
 
 class ApiHealth(BaseModel):
@@ -16,7 +27,7 @@ class SatelliteSummary(BaseModel):
     clusters: int = 0
     pixels: int = 0
     enriched_pixels: int = 0
-    latest_observed_at: datetime | None = None
+    latest_observed_at: ObservationTime | None = None
 
 
 class SourceStatusSummary(BaseModel):
@@ -32,7 +43,7 @@ class OperationalSummary(BaseModel):
 
 
 class LatestObservationResponse(BaseModel):
-    latest_observed_at: datetime | None = None
+    latest_observed_at: ObservationTime | None = None
 
 
 class IngestionRunResponse(BaseModel):
@@ -49,7 +60,7 @@ class SourceFileResponse(BaseModel):
     satellite: str
     path: str
     scene_id: str | None = None
-    observed_at: datetime | None = None
+    observed_at: ObservationTime | None = None
     status: str
     processed_at: datetime | None = None
     last_error: str | None = None

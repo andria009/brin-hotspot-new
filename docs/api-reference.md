@@ -28,17 +28,14 @@ Hotspot, statistics, and trend endpoints share the same filtering model.
 | `kind` | `cluster` or `pixel` | Select cluster or individual pixel records. Default: `cluster`. |
 | `cluster_projection` | `latitude_adjusted` or `epsg4087` | Stored cluster projection variant. Applies only when `kind=cluster`. Default: `latitude_adjusted`. |
 | `satellite` | repeatable string | Satellite filter. Example: `satellite=snpp&satellite=noaa20`. |
-| `observed_from` | ISO datetime | Inclusive observation start time. |
-| `observed_to` | ISO datetime | Inclusive observation end time. |
-| `min_confidence` | integer `0..9` | Minimum confidence level. |
+| `observed_from` | ISO datetime | Inclusive observation start time. Accepts an explicit offset. |
+| `observed_to` | ISO datetime | Inclusive observation end time. Accepts an explicit offset. |
+| `min_confidence` | integer `0..9` | Inclusive minimum stored confidence score. Dashboard presets Low, Medium and High use 0, 8 and 9 respectively. |
 | `province` | string | Case-insensitive province match. |
 | `kabupaten` | string | Case-insensitive kota/kabupaten match. |
 | `kecamatan` | string | Case-insensitive kecamatan match. |
 
-The frontend date controls are date-only. It converts dates into full-day API ranges:
-
-- from date: `YYYY-MM-DDT00:00:00`
-- to date: `YYYY-MM-DDT23:59:59`
+Observation bounds with an offset are converted to UTC before querying. For compatibility, bounds without an offset are interpreted as UTC. Observation timestamps in responses and GeoJSON include the UTC offset. For a full WIB calendar date, use bounds `YYYY-MM-DDT00:00:00+07:00` and `YYYY-MM-DDT23:59:59.999999+07:00`. URL-encode the `+` when constructing the query string, for example as `%2B07:00`.
 
 ## `GET /health`
 
@@ -130,7 +127,7 @@ Response:
         "kecamatan": "Pangkalan Kerinci",
         "radius_meters": 375,
         "source_station": "parepare",
-        "observed_at": "2026-04-24T05:43:59+07:00",
+        "observed_at": "2026-04-24T05:43:59+00:00",
         "source_file": "/app/data/input/snpp/example.txt",
         "scene_id": "20260424T054359"
       }
@@ -186,7 +183,7 @@ Response:
 
 ## `GET /trend`
 
-Returns daily hotspot counts for the selected filters.
+Returns daily hotspot counts for the selected filters. Set `day_timezone=Asia%2FJakarta` to group by WIB calendar dates, as the dashboard does. The API defaults to `UTC` when `day_timezone` is omitted. This parameter controls day grouping. Observation bounds use the offsets supplied in `observed_from` and `observed_to`.
 
 Example:
 

@@ -41,6 +41,16 @@ import {
   type HotspotFilters
 } from "./api";
 import hotspotIcon from "./assets/hotspot-icon.png";
+import {
+  formatWibDay,
+  formatWibTimestamp,
+  observationTimeMs,
+  observationWindowBounds,
+  recentCalendarDays,
+  wibCalendarDate,
+  type ObservationWindow,
+  type RollingHours
+} from "./observationTime";
 import type {
   ClusterProjection,
   ClusterMethod,
@@ -78,9 +88,13 @@ const SATELLITE_PIXEL_SIZE_METERS: Record<string, number> = {
   tera: 1000,
   landsat8: 30
 };
-// The confidence scale is discrete in the source data, but colors are interpolated
-// so the map and sidebar legend read as one continuous low-to-high risk ramp.
-const CONFIDENCE_VALUES = Array.from({ length: 10 }, (_, index) => index);
+const CONFIDENCE_BANDS = [
+  { label: "Low", min: 0, max: 7 },
+  { label: "Medium", min: 8, max: 8 },
+  { label: "High", min: 9, max: 9 }
+] as const;
+const ROLLING_HOURS = [24, 48, 72] as const;
+const ROLLING_REFRESH_MS = 60_000;
 const HOTSPOT_FILL_LAYER = "hotspot-footprints";
 const HOTSPOT_FOOTPRINT_EDGE_LAYER = "hotspot-footprint-visibility";
 const HOTSPOT_CENTER_LAYER = "hotspot-centers";
@@ -112,10 +126,11 @@ export default function App() {
   const latestFilterRequestRef = useRef(0);
   const filtersRef = useRef<HotspotFilters | null>(null);
   const [summary, setSummary] = useState<OperationalSummary | null>(null);
+  const [latestObservationAt, setLatestObservationAt] = useState<string | null>(null);
   const [hotspots, setHotspots] = useState<HotspotCollection | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [statistics, setStatistics] = useState<HotspotStatistics | null>(null);
-  const [statisticsRefreshKey, setStatisticsRefreshKey] = useState(0);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [trend, setTrend] = useState<HotspotTrend | null>(null);
   const [statisticsSearch, setStatisticsSearch] = useState("");
   const [trendSelection, setTrendSelection] = useState<{
@@ -129,9 +144,14 @@ export default function App() {
   const [clusterMethod, setClusterMethod] = useState<ClusterMethod>("distance");
   const clusterProjection: ClusterProjection = clusterMethod === "adjacent" ? "local_utm" : "epsg4087";
   const [satellites, setSatellites] = useState<string[]>(["snpp", "noaa20", "aqua", "tera"]);
-  const [minConfidence, setMinConfidence] = useState(7);
-  const [observedFrom, setObservedFrom] = useState("");
-  const [observedTo, setObservedTo] = useState("");
+  const [minConfidence, setMinConfidence] = useState(0);
+  const [observationWindow, setObservationWindow] = useState<ObservationWindow>(
+    { mode: "calendar", from: "", to: "" }
+  );
+  const { observedFrom, observedTo } = observationWindowBounds(observationWindow);
+  const fromDate = observationWindow.mode === "calendar" ? observationWindow.from : wibCalendarDate(observedFrom);
+  const toDate = observationWindow.mode === "calendar" ? observationWindow.to : wibCalendarDate(observedTo);
+  const rollingHours = observationWindow.mode === "rolling" ? observationWindow.hours : null;
   const [province, setProvince] = useState("");
   const [kabupaten, setKabupaten] = useState("");
   const [kecamatan, setKecamatan] = useState("");
@@ -198,18 +218,7 @@ export default function App() {
     return { ...activeFilters, [trendSelection.level]: trendSelection.value };
   }, [activeFilters, trendSelection]);
 
-  // Latest comes from the operational summary; the count cards are refreshed
-  // from filtered API totals so they represent the current date/filters.
-  const totals = useMemo(() => {
-    const satellitesSummary = summary?.satellites ?? [];
-    return {
-      latest: satellitesSummary
-        .map((item) => item.latest_observed_at)
-        .filter(Boolean)
-        .sort()
-        .at(-1)
-    };
-  }, [summary]);
+  const latest = useMemo(() => latestObservationAt ?? latestObservation(summary), [latestObservationAt, summary]);
   const latestRunsBySatellite = useMemo(() => latestRunPerSatellite(runs), [runs]);
   const latestSourcesBySatellite = useMemo(() => latestSourcesPerSatellite(sources, 2), [sources]);
   const sourceStatusRows = useMemo(() => {
@@ -393,6 +402,16 @@ export default function App() {
   }, [activeFilters]);
 
   useEffect(() => {
+    if (rollingHours === null) return;
+    const timer = window.setInterval(() => {
+      const endMs = Date.now();
+      setObservationWindow((current) => current.mode === "rolling" ? { ...current, endMs } : current);
+      refreshLatestObservation();
+    }, ROLLING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [rollingHours]);
+
+  useEffect(() => {
     if (!defaultDateInitializedRef.current && !observedFrom && !observedTo) return;
     let current = true;
     const timeout = window.setTimeout(() => {
@@ -404,7 +423,7 @@ export default function App() {
         });
     }, trendSelection?.value.startsWith("%") ? 250 : 0);
     return () => { current = false; window.clearTimeout(timeout); };
-  }, [trendFilters]);
+  }, [trendFilters, refreshKey]);
 
   useEffect(() => {
     setStatisticsSearch("");
@@ -423,7 +442,7 @@ export default function App() {
         });
     }, statisticsSearch ? 250 : 0);
     return () => { current = false; window.clearTimeout(timeout); };
-  }, [activeFilters, statisticsSearch, statisticsRefreshKey]);
+  }, [activeFilters, statisticsSearch, refreshKey]);
 
   useEffect(() => {
     filtersRef.current = activeFilters;
@@ -481,19 +500,21 @@ export default function App() {
     return () => window.removeEventListener("keydown", cancelSelection);
   }, [bboxSelection.active]);
 
-  function initializeDefaultDate(latestDate: string | undefined) {
-    if (!defaultDateInitializedRef.current &&
-        !filtersRef.current?.observedFrom && !filtersRef.current?.observedTo && latestDate) {
-      defaultDateInitializedRef.current = true;
-      setObservedFrom(latestDate);
-      setObservedTo(latestDate);
-    }
+  function initializeDefaultDate(timestamp: string | null | undefined) {
+    if (defaultDateInitializedRef.current) return;
+    const latestDate = wibCalendarDate(timestamp);
+    if (latestDate) setCalendarDates(latestDate, latestDate);
+  }
+
+  function refreshLatestObservation() {
+    void getLatestObservation().then((value) => {
+      setLatestObservationAt(value);
+      initializeDefaultDate(value);
+    }).catch((error) => console.error("Could not load latest observation", error));
   }
 
   function refreshOperational() {
-    void getLatestObservation().then((value) => {
-      initializeDefaultDate(value?.slice(0, 10));
-    }).catch((error) => console.error("Could not load latest observation", error));
+    refreshLatestObservation();
     if (membership?.role === "god") {
       void getSources().then(setSources)
         .catch((error) => console.error("Could not load source files", error));
@@ -501,7 +522,7 @@ export default function App() {
     }
     void getSummary().then((data) => {
       setSummary(data);
-      initializeDefaultDate(latestAvailableDate(data));
+      initializeDefaultDate(latestObservation(data));
     }).catch((error) => {
       console.error("Could not load summary", error);
       setLoadError("Summary is unavailable. Try Refresh.");
@@ -755,12 +776,24 @@ export default function App() {
     setKecamatan("");
   }
 
-  function applyDatePreset(days: number) {
-    const toDate = new Date();
-    const fromDate = new Date(toDate);
-    fromDate.setDate(toDate.getDate() - (days - 1));
-    setObservedFrom(toDateInputValue(fromDate));
-    setObservedTo(toDateInputValue(toDate));
+  function setCalendarDates(from: string, to: string) {
+    defaultDateInitializedRef.current = true;
+    setObservationWindow({ mode: "calendar", from, to });
+  }
+
+  function applyRollingPreset(hours: RollingHours) {
+    defaultDateInitializedRef.current = true;
+    setObservationWindow({ mode: "rolling", hours, endMs: Date.now() });
+  }
+
+  function refreshDashboard() {
+    void refreshOperational();
+    if (rollingHours !== null) {
+      applyRollingPreset(rollingHours);
+    } else {
+      void refresh();
+      setRefreshKey((key) => key + 1);
+    }
   }
 
   function updateBasemap() {
@@ -815,7 +848,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = geoJsonExportName(activeFilters);
+      link.download = geoJsonExportName(activeFilters, observationWindow);
       link.click();
       URL.revokeObjectURL(url);
       await recordGeoJsonExport(filteredHotspots.features.length).catch((error) => {
@@ -891,8 +924,8 @@ export default function App() {
           <Metric
             className="metric-wide"
             icon={<Activity size={18} />}
-            label="Latest"
-            value={formatShort(totals.latest)}
+            label="Latest observation"
+            value={formatWibTimestamp(latest)}
           />
         </section>
         {loadError && <p className="panel access-error" role="alert">{loadError}</p>}
@@ -918,46 +951,67 @@ export default function App() {
           {kind === "cluster" && clusterMethod === "adjacent" ? (
             <p className="helper-text">Within a scene, SNPP and NOAA20 footprints with gaps under one pixel width on both axes share a cluster; overlaps merge. Map polygons fill connected gaps, but reported area excludes them. Enlarged low-zoom shapes may appear to overlap.</p>
           ) : null}
-          <label className="range-label">
-            <span className="range-label-header">
-              Minimum confidence <strong>{minConfidence}</strong>
-            </span>
-            <input min="0" max="9" value={minConfidence} onChange={(event) => setMinConfidence(Number(event.target.value))} type="range" />
-            {/* Keep this unlabeled: the selected value is already shown above the slider. */}
-            <span className="confidence-scale" aria-label="Confidence color scale">
-              {CONFIDENCE_VALUES.map((value) => (
-                <span className="confidence-scale-item" key={value}>
-                  <span
-                    className={`confidence-dot ${value < minConfidence ? "muted" : ""}`}
-                    style={{ backgroundColor: confidenceColor(value) }}
-                    aria-hidden="true"
-                  />
-                </span>
+          <div className="control-group">
+            <span>Minimum confidence <strong>{minConfidence}</strong></span>
+            <div className="segmented confidence-presets" role="group" aria-label="Minimum confidence">
+              {CONFIDENCE_BANDS.map(({ label, min }) => (
+                <button key={label} aria-pressed={minConfidence === min}
+                  className={minConfidence === min ? "active" : ""}
+                  onClick={() => setMinConfidence(min)}>{label}</button>
               ))}
-            </span>
-          </label>
+            </div>
+            <details className="confidence-mapping">
+              <summary>Numeric threshold and sensor mapping</summary>
+              <label className="range-label">
+                Numeric minimum (0–9)
+                <input min="0" max="9" value={minConfidence}
+                  onChange={(event) => setMinConfidence(Number(event.target.value))} type="range" />
+              </label>
+              <p>Low includes all scores, Medium includes 8–9, and High includes only 9.</p>
+              <p>VIIRS (SNPP, NOAA-20) keeps its source codes 7, 8 and 9. Landsat 8 translates its source
+                labels to 7 (Low), 8 (Medium) and 9 (High).</p>
+              <p>MODIS (Aqua, Terra) maps its source scores to 7 (above 0 through 30), 8 (above 30
+                through 80), and 9 (above 80). The parser skips scores of 0 or below.</p>
+              <p>Cluster confidence is the rounded mean of the member pixel scores.</p>
+            </details>
+          </div>
           <div className="datetime-grid">
             <label>
-              From date
+              From date (WIB)
               <input
                 type="date"
-                value={observedFrom}
-                onChange={(event) => setObservedFrom(event.target.value)}
+                value={fromDate}
+                onChange={(event) => setCalendarDates(event.target.value, toDate)}
               />
             </label>
             <label>
-              To date
+              To date (WIB)
               <input
                 type="date"
-                value={observedTo}
-                onChange={(event) => setObservedTo(event.target.value)}
+                value={toDate}
+                onChange={(event) => setCalendarDates(fromDate, event.target.value)}
               />
             </label>
           </div>
           <div className="date-preset-grid">
-            <button onClick={() => applyDatePreset(2)}>Last 24 hours</button>
-            <button onClick={() => applyDatePreset(7)}>Last 7 days</button>
+            {ROLLING_HOURS.map((hours) => (
+              <button key={hours} aria-pressed={rollingHours === hours}
+                onClick={() => applyRollingPreset(hours)}>Last {hours} hours</button>
+            ))}
+            <button title="Seven calendar dates in WIB, including today"
+              onClick={() => {
+                const range = recentCalendarDays(7);
+                setCalendarDates(range.from, range.to);
+              }}>Last 7 days</button>
           </div>
+          {rollingHours !== null && (
+            <div className="control-group">
+              <span>{formatWibTimestamp(observedFrom, "medium")} – {formatWibTimestamp(observedTo, "medium")}</span>
+              <button className="link-button" onClick={() => setCalendarDates(fromDate, toDate)}>
+                Use full calendar dates
+              </button>
+            </div>
+          )}
           <label className="text-filter">
             Provinsi
             <input
@@ -1048,13 +1102,7 @@ export default function App() {
           >
             <Crosshair size={16} /> Bbox
           </button>
-          <button className="toolbar-button" onClick={() => {
-            void refreshOperational();
-            void refresh();
-            setStatisticsRefreshKey((key) => key + 1);
-            void getTrend(trendFilters)
-              .then(setTrend).catch((error) => console.error("Could not load daily trend", error));
-          }}><RefreshCw size={16} /> Refresh</button>
+          <button className="toolbar-button" onClick={refreshDashboard}><RefreshCw size={16} /> Refresh</button>
           {previewVisible ? (
             <button className="toolbar-button" aria-pressed={hotspotsHidden} onClick={() => setHotspotsHidden((hidden) => !hidden)}>
               {hotspotsHidden ? "Show" : "Hide"} hotspot {kind === "cluster" ? "clusters" : "pixels"}
@@ -1186,7 +1234,7 @@ export default function App() {
                   <Row
                     key={run.id}
                     title={`${satelliteLabel(run.satellite)} ${run.status}`}
-                    meta={formatDate(run.started_at)}
+                    meta={formatWibTimestamp(run.started_at)}
                   />
                 ))}
               </div>
@@ -1247,24 +1295,25 @@ function latestSourcesPerSatellite(sources: SourceFile[], limit: number) {
     .map(([satellite, items]) => [
       satellite,
       items
-        .sort((a, b) => sourceTime(b).getTime() - sourceTime(a).getTime())
+        .sort((a, b) => sourceTime(b) - sourceTime(a))
         .slice(0, limit)
     ] as const);
 }
 
 function sourceTime(source: SourceFile) {
-  return new Date(source.processed_at ?? source.observed_at ?? 0);
+  const value = source.processed_at ?? source.observed_at;
+  return value ? observationTimeMs(value) : 0;
 }
 
 function inactiveBboxSelection(): BboxSelectionState {
   return { active: false, dragging: false, start: null, current: null };
 }
 
-function geoJsonExportName(filters: HotspotFilters) {
-  const datePart =
-    filters.observedFrom && filters.observedTo && filters.observedFrom === filters.observedTo
-      ? filters.observedFrom
-      : [filters.observedFrom || "start", filters.observedTo || "end"].join("_");
+function geoJsonExportName(filters: HotspotFilters, range: ObservationWindow) {
+  const [from, to] = range.mode === "rolling"
+    ? [filters.observedFrom.replace(/[:.]/g, ""), filters.observedTo.replace(/[:.]/g, "")]
+    : [range.from, range.to];
+  const datePart = from && from === to ? from : `${from || "start"}_${to || "end"}`;
   return `brin-hotspots-${filters.kind}-${datePart}.geojson`;
 }
 
@@ -1499,11 +1548,6 @@ function TrendPanel({
   location: string;
 }) {
   const items = trend?.items ?? [];
-  const confidenceBands = [
-    { label: "Low", values: CONFIDENCE_VALUES.filter((value) => value <= 7) },
-    { label: "Medium", values: [8] },
-    { label: "High", values: [9] }
-  ];
   const satelliteTotals = satellites
     .map((satellite) => ({
       satellite,
@@ -1534,7 +1578,7 @@ function TrendPanel({
         <span>Daily Trend</span>
       </div>
       <div className="chart-context">
-        <strong>{kind}s per day</strong>
+        <strong>{kind}s per day (WIB)</strong>
         <span>{location || "Selected satellites and total"}</span>
       </div>
       <div className="trend-summary">
@@ -1583,7 +1627,7 @@ function TrendPanel({
             ))}
             {items.map((item, index) => (
               <text className="axis-label" key={item.date} x={xPosition(index, items.length)} y="198">
-                {formatTrendDate(item.date)}
+                {formatWibDay(item.date)}
               </text>
             ))}
             <text className="axis-value" x="8" y="30">{formatCount(maxValue)}</text>
@@ -1601,7 +1645,7 @@ function TrendPanel({
                 <details className="trend-day" key={item.date}>
                   <summary>
                     <strong>
-                      <span className="trend-day-date">{formatTrendDate(item.date)}</span>
+                      <span className="trend-day-date">{formatWibDay(item.date)}</span>
                       <span>{formatCount(item.total)} total</span>
                     </strong>
                     <span className="trend-day-platforms">
@@ -1616,9 +1660,9 @@ function TrendPanel({
                     <strong>{kind === "pixel" ? "Pixels" : "Clusters"} by confidence</strong>
                     <table className="confidence-table">
                       <thead><tr><th scope="col">Platform</th>
-                        {confidenceBands.map((band, index) =>
+                        {CONFIDENCE_BANDS.map((band) =>
                           <th scope="col" key={band.label}
-                            style={{ color: confidenceColor(index + 7) }}>{band.label}</th>)}
+                            style={{ color: confidenceColor(band.max) }}>{band.label}</th>)}
                         <th scope="col">Total</th>
                       </tr></thead>
                       <tbody>
@@ -1633,8 +1677,8 @@ function TrendPanel({
                         ].map((row) => (
                           <tr key={row.label}>
                             <th scope="row">{row.label}</th>
-                            {confidenceBands.map((band) => <td key={band.label}>
-                              {formatCount(band.values.reduce((sum, value) => sum + (row.counts[value] ?? 0), 0))}
+                            {CONFIDENCE_BANDS.map((band) => <td key={band.label}>
+                              {formatCount(countConfidenceBand(row.counts, band))}
                             </td>)}
                             <td>{formatCount(row.total)}</td>
                           </tr>
@@ -1960,8 +2004,8 @@ function FeatureInspector({
       <h2>{satelliteLabel(String(props.satellite ?? ""))} hotspot</h2>
       <dl>
         <dt>Coordinates</dt><dd>{formatCoordinates(coordinates)}</dd>
-        <dt>Confidence</dt><dd>{String(props.confidence ?? "-")}</dd>
-        <dt>Observed</dt><dd>{formatDate(String(props.observed_at ?? ""))}</dd>
+        <dt>Confidence</dt><dd>{formatConfidence(props.confidence)}</dd>
+        <dt>Observed</dt><dd>{formatWibTimestamp(props.observed_at, "medium")}</dd>
         <dt>Province</dt><dd>{String(props.province ?? "-")}</dd>
         <dt>Kabupaten</dt><dd>{String(props.kabupaten ?? "-")}</dd>
         <dt>Kecamatan</dt><dd>{String(props.kecamatan ?? "-")}</dd>
@@ -2127,54 +2171,26 @@ function formatCoordinates(coordinates: { latitude: number; longitude: number } 
   return `${coordinates.latitude.toFixed(6)}, ${coordinates.longitude.toFixed(6)}`;
 }
 
-function formatDate(value?: string | null) {
-  if (!value) {
-    return "-";
-  }
-  return new Intl.DateTimeFormat("id-ID", {
-    dateStyle: "medium",
-    timeStyle: "short"
-  }).format(new Date(value));
+function formatConfidence(score: unknown) {
+  if (typeof score !== "number") return "—";
+  const band = CONFIDENCE_BANDS.find(({ min, max }) => score >= min && score <= max);
+  return band ? `${band.label} (${score})` : String(score);
 }
 
-function formatShort(value?: string | null) {
-  if (!value) {
-    return "-";
-  }
-  return new Intl.DateTimeFormat("id-ID", {
-    year: "numeric",
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date(value));
+function countConfidenceBand(counts: Record<number, number>, band: (typeof CONFIDENCE_BANDS)[number]) {
+  let total = 0;
+  for (let score: number = band.min; score <= band.max; score++) total += counts[score] ?? 0;
+  return total;
 }
 
 function formatCount(value: number) {
   return new Intl.NumberFormat("id-ID").format(value);
 }
 
-function formatTrendDate(value: string) {
-  return new Intl.DateTimeFormat("id-ID", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric"
-  }).format(new Date(`${value}T00:00:00`));
-}
-
-function latestAvailableDate(summary: OperationalSummary) {
-  // Summary timestamps include times; date inputs need only YYYY-MM-DD.
-  return summary.satellites
+function latestObservation(summary: OperationalSummary | null) {
+  return summary?.satellites
     .map((item) => item.latest_observed_at)
     .filter((value): value is string => Boolean(value))
-    .sort()
-    .at(-1)
-    ?.slice(0, 10);
-}
-
-function toDateInputValue(value: Date) {
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+    .sort((a, b) => observationTimeMs(a) - observationTimeMs(b))
+    .at(-1);
 }

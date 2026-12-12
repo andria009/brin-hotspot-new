@@ -418,24 +418,7 @@ button {
   color: #526173;
   display: grid;
   font-size: 13px;
-  gap: 8px;
-}
-
-.range-label strong {
-  color: #142333;
-}
-
-.range-label {
-  color: #526173;
-  display: grid;
-  font-size: 13px;
   gap: 6px;
-}
-
-.range-label-header {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
 }
 
 .range-label input {
@@ -443,31 +426,16 @@ button {
   width: 100%;
 }
 
-.confidence-scale {
-  display: grid;
-  gap: 4px;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  margin-top: 2px;
-  width: 100%;
+.confidence-presets {
+  grid-template-columns: repeat(3, 1fr);
 }
 
-.confidence-scale-item {
-  align-items: center;
-  display: grid;
-  justify-items: center;
+.confidence-mapping summary {
+  cursor: pointer;
 }
 
-.confidence-dot {
-  border: 2px solid #ffffff;
-  border-radius: 999px;
-  box-shadow: 0 0 0 1px rgba(34, 49, 65, 0.2);
-  display: block;
-  height: 12px;
-  width: 12px;
-}
-
-.confidence-dot.muted {
-  opacity: 0.35;
+.confidence-mapping .range-label {
+  margin-top: 8px;
 }
 
 .datetime-grid {
@@ -494,6 +462,12 @@ button {
 .date-preset-grid button:hover {
   background: #eef3f7;
   color: #142333;
+}
+
+.date-preset-grid button[aria-pressed="true"] {
+  background: #e6edf4;
+  color: #142333;
+  font-weight: 700;
 }
 
 .datetime-grid label,

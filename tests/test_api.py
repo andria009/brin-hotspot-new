@@ -185,6 +185,7 @@ def test_adjacent_cluster_feature_includes_geometry_and_footprint_area():
     assert feature["geometry"]["type"] == "MultiPolygon"
     assert feature["properties"]["footprint_area_m2"] == 281250.0
     assert feature["properties"]["center_longitude"] == 104.05
+    assert feature["properties"]["observed_at"] == "2026-10-06T00:00:00+00:00"
 
 
 def test_api_exposes_read_only_hotspot_endpoints():
@@ -198,9 +199,10 @@ def test_api_exposes_read_only_hotspot_endpoints():
     summary = client.get("/api/v1/summary").json()
     assert summary["satellites"][0]["satellite"] == "snpp"
     assert summary["satellites"][0]["pixels"] == 3
+    assert summary["satellites"][0]["latest_observed_at"] == "2026-04-27T05:30:00Z"
 
     latest = client.get("/api/v1/latest-observation").json()
-    assert latest["latest_observed_at"] == "2026-04-27T05:30:00"
+    assert latest["latest_observed_at"] == "2026-04-27T05:30:00Z"
 
     hotspots = client.get("/api/v1/hotspots?kind=cluster&satellite=snpp").json()
     assert hotspots["type"] == "FeatureCollection"
@@ -238,6 +240,10 @@ def test_api_exposes_read_only_hotspot_endpoints():
     ).json()
     assert trend["items"][0]["date"] == "2026-04-27"
     assert trend["items"][0]["total"] == 10
+    assert repository.trend_kwargs["day_timezone"] == "UTC"
+
+    assert client.get("/api/v1/trend", params={"day_timezone": "Asia/Jakarta"}).status_code == 200
+    assert repository.trend_kwargs["day_timezone"] == "Asia/Jakarta"
 
 
 def test_hotspots_accepts_time_and_region_filters():
@@ -281,8 +287,9 @@ def test_trend_counts_confidence_by_day_and_satellite_with_indonesia_filter(monk
         def cursor(self):
             return self
 
-        def execute(self, query, _params):
+        def execute(self, query, params):
             self.query = query
+            self.params = params
 
         def fetchall(self):
             day = datetime(2026, 10, 17).date()
@@ -293,7 +300,11 @@ def test_trend_counts_confidence_by_day_and_satellite_with_indonesia_filter(monk
     monkeypatch.setattr("brin_hotspot.api.repository.psycopg.connect",
                         lambda *_args, **_kwargs: connection)
     item = ReadOnlyHotspotRepository(SimpleNamespace(dsn="unused")).trend(
-        kind="pixel", satellites=["snpp", "noaa20"]
+        kind="pixel",
+        satellites=["snpp", "noaa20"],
+        observed_from=datetime.fromisoformat("2026-10-17T00:00:00+07:00"),
+        observed_to=datetime.fromisoformat("2026-10-17T23:59:59.999999+07:00"),
+        day_timezone="Asia/Jakarta",
     ).items[0]
 
     assert item.total == 6
@@ -301,6 +312,11 @@ def test_trend_counts_confidence_by_day_and_satellite_with_indonesia_filter(monk
     assert item.confidences[8] == 5
     assert item.satellite_confidences["snpp"] == {8: 2, 9: 1}
     assert "ST_Covers(indonesia.geom, coordinate::geometry)" in connection.query
+    assert "timezone(%s, observed_at AT TIME ZONE 'UTC')::date" in connection.query
+    assert connection.params == [
+        "Asia/Jakarta", ["snpp", "noaa20"],
+        datetime(2026, 10, 16, 17), datetime(2026, 10, 17, 16, 59, 59, 999999),
+    ]
 
 
 def test_statistics_search_filters_each_administrative_level_before_limit(monkeypatch):
@@ -344,6 +360,7 @@ def test_scene_resolve_proxies_request_to_geocatalog(monkeypatch):
             assert payload["satellite"] == "snpp"
             assert payload["pixel_size_meters"] == 375
             assert payload["acquire"] is False
+            assert payload["observed_at"] == "2026-04-27T05:30:00"
             return {
                 "status": "ready",
                 "request_key": "request-1",
@@ -372,7 +389,7 @@ def test_scene_resolve_proxies_request_to_geocatalog(monkeypatch):
         headers={"Authorization": "Bearer explorer-token"},
         json={
             "satellite": "snpp",
-            "observed_at": "2026-04-27T05:30:00",
+            "observed_at": "2026-04-27T12:30:00+07:00",
             "longitude": 120.5,
             "latitude": -2.5,
             "scene_id": "SNPP_20260427053000",

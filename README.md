@@ -636,9 +636,9 @@ Map and filter features:
 
 - basemap switcher between OpenStreetMap street tiles and ESRI World Imagery satellite tiles
 - cluster/pixel mode switching, with centroid-circle and connected-footprint cluster views
-- minimum-confidence filter
-- date-only from/to filters
-- quick date presets for the last 24 hours and last 7 days, which update the from/to date fields
+- cumulative Low, Medium and High confidence filters, plus a numeric threshold and sensor mapping
+- custom WIB calendar dates and seven-day calendar preset
+- rolling 24-, 48- and 72-hour windows, with observation timestamps exported in UTC
 - searchable province, kota/kabupaten, and kecamatan selection
 - automatic zoom to selected province, kota/kabupaten, or kecamatan
 - satellite toggles that show or hide matching hotspots on the map

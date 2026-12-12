@@ -88,7 +88,7 @@ Important state groups:
 | `clusterProjection` | Fixed frontend cluster projection variant, `epsg4087`. |
 | `satellites` | Selected satellite filters. |
 | `minConfidence` | Minimum confidence threshold. |
-| `observedFrom`, `observedTo` | Date-only filters. |
+| `observationWindow` | Either full WIB calendar dates or a rolling range in elapsed hours. |
 | `province`, `kabupaten`, `kecamatan` | Administrative filters. |
 | `rightRailOpen` | Right rail visibility. |
 | `bottomRailOpen` | Statistics rail visibility. |
@@ -100,16 +100,17 @@ The map source is updated when `hotspots` changes. Region highlighting and basem
 
 ## Default Date Behavior
 
-On first load, the frontend requests `/summary`, finds the latest available observation date across satellites, and sets both date fields to that day. This means the default view is filtered to the last day of available data rather than the current calendar date.
+On first load, the frontend requests the most recent observation and opens its WIB calendar date.
 
-The date preset buttons update the same from/to date fields:
+The dashboard displays observation times and groups the daily trend in WIB (`Asia/Jakarta`, UTC+07:00). GeoJSON carries UTC observation timestamps with an explicit offset.
 
 | Button | Behavior |
 | --- | --- |
-| Last 24 hours | Sets a two-date range ending today because the UI is date-only. |
-| Last 7 days | Sets a seven-date range ending today. |
+| Last 24/48/72 hours | Elapsed hours ending at the current time. The range advances every minute and on Refresh. |
+| Last 7 days | Seven full WIB calendar dates, including today. |
+| Custom dates | Both dates are inclusive. The first day's lower bound is `00:00:00+07:00`, and the final day's upper bound is `23:59:59.999999+07:00`. |
 
-The API client expands date-only values to full-day datetime bounds.
+Editing a date while a rolling preset is active switches to calendar dates. **Use full calendar dates** applies the displayed dates as full days.
 
 ## Map
 
@@ -141,7 +142,7 @@ Map interactions:
 
 Confidence values are numeric from `0` to `9`.
 
-The map and sidebar use the same continuous color ramp:
+The map uses a continuous color ramp:
 
 ```text
 0 = white
@@ -150,7 +151,16 @@ The map and sidebar use the same continuous color ramp:
 9 = red
 ```
 
-The sidebar displays ten unlabeled circles below the minimum-confidence slider. The selected numeric value is shown above the slider, so the circles only communicate the color ramp. Circles below the current threshold are muted.
+The minimum-confidence buttons are cumulative. Low includes all stored scores (0-9), Medium includes 8-9, and High includes only 9. The numeric filter remains available under **Numeric threshold and sensor mapping**. The inspector displays both the class and stored score.
+
+| Source | Interpretation of the stored score |
+| --- | --- |
+| VIIRS (SNPP, NOAA-20) | The parser keeps the source score. The documented source codes are Low 7, Medium 8 and High 9. |
+| Landsat 8 (OLI) | The parser maps the source confidence labels to 7, 8 and 9. |
+| MODIS (Aqua, Terra) | Positive source values up to and including 30 map to 7, values above 30 through 80 map to 8, and values above 80 map to 9. The parser skips nonpositive values. |
+| Cluster | The stored score is the rounded mean of member pixel scores. |
+
+The July 2020 LAPAN manual defines MODIS raw confidence ranges of 0-29, 30-79 and 80-100. The current normalized archive and parser differ at 0, 30 and 80. Historical normalized rows contain the bucketed score and cannot resolve these boundaries from the stored score alone.
 
 The React helper `confidenceColor()` mirrors the MapLibre expression returned by `confidenceColorExpression()`. Keep those stop values aligned when changing the ramp.
 
@@ -162,9 +172,8 @@ The dashboard supports these filters:
 | --- | --- | --- |
 | Cluster/pixel | Segmented control | Sends `kind=cluster` or `kind=pixel`. |
 | Clustering projection | Hidden frontend setting | Sends `cluster_projection=epsg4087` for cluster requests. Alternative stored variants remain available through the API. |
-| Minimum confidence | Slider | Sends `min_confidence`. |
-| From date | Date input | Sends `observed_from` as start of day. |
-| To date | Date input | Sends `observed_to` as end of day. |
+| Minimum confidence | Low, Medium, High, or numeric slider | Sends the inclusive stored `min_confidence`. |
+| Observation window | Rolling preset or calendar dates in WIB | Sends inclusive `observed_from` and `observed_to` with explicit offsets. |
 | Province | Searchable datalist input | Sends `province`; resets kabupaten and kecamatan when changed. |
 | Kota/kabupaten | Searchable datalist input | Sends `kabupaten`; enabled after province selection; resets kecamatan when changed. |
 | Kecamatan | Searchable datalist input | Sends `kecamatan`; enabled after kabupaten selection. |
